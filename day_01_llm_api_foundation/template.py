@@ -54,7 +54,21 @@ def call_openai(
     """
     # TODO: import OpenAI, create client, call chat.completions.create,
     #       measure start/end time, return (response_text, latency)
-    raise NotImplementedError("Implement call_openai")
+    from openai import OpenAI
+    client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+
+    start = time.time()
+    response = client.chat.completions.create(
+        model=model,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=temperature,
+        top_p=top_p,
+        max_tokens=max_tokens,
+    )
+    latency = time.time() - start
+
+    response_text = response.choices[0].message.content
+    return response_text, latency
 
 
 # ---------------------------------------------------------------------------
@@ -83,7 +97,13 @@ def call_openai_mini(
         Reuse call_openai() by passing model=OPENAI_MINI_MODEL.
     """
     # TODO: call call_openai with model=OPENAI_MINI_MODEL
-    raise NotImplementedError("Implement call_openai_mini")
+    return call_openai(
+        prompt=prompt,
+        model=OPENAI_MINI_MODEL,
+        temperature=temperature,
+        top_p=top_p,
+        max_tokens=max_tokens,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -110,7 +130,21 @@ def compare_models(prompt: str) -> dict:
         (0.75 words ≈ 1 token is a rough approximation)
     """
     # TODO: call call_openai and call_openai_mini, assemble and return the dict
-    raise NotImplementedError("Implement compare_models")
+    gpt4o_response, gpt4o_latency = call_openai(prompt)
+    mini_response, mini_latency = call_openai_mini(prompt)
+
+    # Cost estimate = (len(response.split()) / 0.75) / 1000 * COST_PER_1K_OUTPUT_TOKENS["gpt-4o"]
+    # (0.75 words ≈ 1 token is a rough approximation)
+    estimated_tokens = len(gpt4o_response.split()) / 0.75
+    gpt4o_cost_estimate = (estimated_tokens / 1000) * COST_PER_1K_OUTPUT_TOKENS["gpt-4o"]
+
+    return {
+        "gpt4o_response": gpt4o_response,
+        "mini_response": mini_response,
+        "gpt4o_latency": gpt4o_latency,
+        "mini_latency": mini_latency,
+        "gpt4o_cost_estimate": gpt4o_cost_estimate,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -135,7 +169,38 @@ def streaming_chatbot() -> None:
         - Trim history to the last 3 turns: history = history[-3:]
     """
     # TODO: enter while-loop, read user input, stream response, maintain history
-    raise NotImplementedError("Implement streaming_chatbot")
+    from openai import OpenAI
+    client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+    history = []
+
+    while True:
+        user_input = input("\nYou: ")
+        if user_input.strip().lower() in ("quit", "exit"):
+            print("Goodbye!")
+            break
+
+        history.append({"role": "user", "content": user_input})
+
+        print("Assistant: ", end="", flush=True)
+        stream = client.chat.completions.create(
+            model=OPENAI_MODEL,
+            messages=history,
+            temperature=0.7,
+            top_p=0.9,
+            max_tokens=256,
+            stream=True,
+        )
+
+        assistant_reply = ""
+        for chunk in stream:
+            delta = chunk.choices[0].delta.content or ""
+            print(delta, end="", flush=True)
+            assistant_reply += delta
+        print()  # newline after streaming
+
+        history.append({"role": "assistant", "content": assistant_reply})
+        # Trim history to the last 3 turns (6 messages: 3 user + 3 assistant)
+        history = history[-6:]
 
 
 # ---------------------------------------------------------------------------
@@ -162,7 +227,16 @@ def retry_with_backoff(
         The last exception raised by fn() after all retries are exhausted.
     """
     # TODO: implement retry loop with exponential backoff
-    raise NotImplementedError("Implement retry_with_backoff")
+    last_exception = None
+    for attempt in range(max_retries + 1):
+        try:
+            return fn()
+        except Exception as e:
+            last_exception = e
+            if attempt < max_retries:
+                delay = base_delay * (2 ** attempt)
+                time.sleep(delay)
+    raise last_exception
 
 
 # ---------------------------------------------------------------------------
@@ -180,7 +254,12 @@ def batch_compare(prompts: list[str]) -> list[dict]:
         key "prompt" containing the original prompt string.
     """
     # TODO: iterate over prompts, call compare_models, add "prompt" key
-    raise NotImplementedError("Implement batch_compare")
+    results = []
+    for prompt in prompts:
+        result = compare_models(prompt)
+        result["prompt"] = prompt
+        results.append(result)
+    return results
 
 
 # ---------------------------------------------------------------------------
@@ -201,7 +280,25 @@ def format_comparison_table(results: list[dict]) -> str:
         Truncate long text to 40 characters for readability.
     """
     # TODO: build and return a formatted table string
-    raise NotImplementedError("Implement format_comparison_table")
+    def truncate(text: str, max_len: int = 40) -> str:
+        text = text.replace("\n", " ")
+        return text[:max_len] + "..." if len(text) > max_len else text
+
+    header = f"{'Prompt':<44} | {'GPT-4o Response':<44} | {'Mini Response':<44} | {'GPT-4o Latency':>14} | {'Mini Latency':>12}"
+    separator = "-" * len(header)
+    lines = [header, separator]
+
+    for r in results:
+        line = (
+            f"{truncate(r.get('prompt', ''), 40):<44} | "
+            f"{truncate(r.get('gpt4o_response', ''), 40):<44} | "
+            f"{truncate(r.get('mini_response', ''), 40):<44} | "
+            f"{r.get('gpt4o_latency', 0):>13.4f}s | "
+            f"{r.get('mini_latency', 0):>11.4f}s"
+        )
+        lines.append(line)
+
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
